@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 import shutil
+import tempfile
 
 from .config import StorageConfig
 
@@ -120,6 +121,15 @@ def _mount_root_for_storage(path: Path) -> Path | None:
 
 def atomic_replace_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(text)
-    os.replace(temp, path)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="",
+                                     suffix=".tmp", delete=False) as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+    if hasattr(os, "O_DIRECTORY"):
+        fd = os.open(path.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)

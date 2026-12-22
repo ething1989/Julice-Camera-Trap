@@ -203,8 +203,18 @@ class StationService:
             period_start = floor_time(now, self.config.schedule.interval_seconds)
             return self._run_cooldown_interval(period_start, period_start + timedelta(seconds=duration), now, duration)
         reading = self.timekeeper.now(fallback_step=timedelta(seconds=self.config.schedule.interval_seconds))
+        if self.config.storage.daily_csv and not self.mock:
+            now = utc_now()
+            if abs((reading.timestamp - now).total_seconds()) > 60:
+                LOGGER.warning("Rejecting %s time %s inconsistent with sample clock", reading.source, reading.timestamp)
+                reading = type(reading)(now, "estimated", "External clock disagreed with sample clock")
+            else:
+                reading = type(reading)(now, reading.source, reading.note)
         period_start = floor_time(reading.timestamp, self.config.schedule.interval_seconds)
         period_end = period_start + timedelta(seconds=self.config.schedule.interval_seconds)
+        if self.config.storage.daily_csv and not self.mock and duration_seconds is None:
+            # Bound startup/recovery to the current clock bin instead of drifting on each loop.
+            duration = max(1, math.ceil((period_end - reading.timestamp).total_seconds()))
         local_start = period_start.astimezone(self.config.zoneinfo)
         night = self._is_night(local_start)
         notes = "; ".join(filter(None, [reading.note, "fallback storage active" if self.paths.fallback_active else ""]))
@@ -217,6 +227,8 @@ class StationService:
 
         audio_result = None
         audio_paused_reason = self._audio_paused_reason(local_start)
+        if duration < 6 and not self.mock and self.config.storage.daily_csv:
+            audio_paused_reason = "partial startup interval"
         if audio_paused_reason:
             self._sample_until(period_end, duration)
             self.store.upsert_audio_event(
@@ -236,6 +248,9 @@ class StationService:
                 self._sample_until(period_end, duration)
                 audio_result = future.result()
 
+            if audio_result.status == "recorded" and audio_result.error:
+                notes = "; ".join(filter(None, [notes, audio_result.error]))
+                LOGGER.warning("%s: %s", period_start.isoformat(), audio_result.error)
             self.store.upsert_audio_event(
                 period_start,
                 audio_result.status,
@@ -276,7 +291,8 @@ class StationService:
                 self._save_acoustic_indices(period_start, audio_result.path)
                 self._save_yamnet_detections(period_start, audio_result.path)
 
-        self.store.upsert_interval_summary(period_start, period_end, reading.timestamp, reading.source, notes or None)
+        stamp = period_start if self.config.storage.daily_csv else reading.timestamp
+        self.store.upsert_interval_summary(period_start, period_end, stamp, reading.source, notes or None)
         if self._cooldown_just_entered:
             self.store.set_interval_system_event(period_start, "PI_COOLDOWN")
             self._cooldown_just_entered = False
@@ -316,6 +332,9 @@ class StationService:
 
     def _export_day(self, day: date_type) -> Path:
         output_path = self.paths.logs_dir / self.config.storage.csv_filename
+        if self.config.storage.daily_csv and not self.mock:
+            # A separate SD export timer must never block the recorder.
+            return self.paths.logs_dir / f"Julice-{day}.csv"
         try:
             exported = export_day_csv(
                 self.store,
@@ -339,6 +358,7 @@ class StationService:
     def _csv_export_options(self) -> CsvExportOptions:
         return CsvExportOptions(
             filename=self.config.storage.csv_filename,
+            daily=self.config.storage.daily_csv,
             profile=self.config.storage.csv_profile,
             latitude=self._current_latitude,
             longitude=self._current_longitude,
@@ -506,6 +526,7 @@ class StationService:
         fallback = (self.config.time.fallback_latitude, self.config.time.fallback_longitude)
         wanted = max(1, int(self.config.time.coordinate_fix_count))
         fixes = self.timekeeper.read_gps_coordinates(wanted, self.config.time.coordinate_retry_seconds)
+        fixes = [fix for fix in fixes if self._in_deployment_area(fix.latitude, fix.longitude)]
         if len(fixes) >= wanted:
             filtered = _filter_coordinate_fixes(fixes, self.config.time.coordinate_outlier_meters)
             minimum_consistent = _minimum_consistent_fix_count(
@@ -531,12 +552,21 @@ class StationService:
             return latitude, longitude, "past", "GPS unavailable; using last accepted field coordinates"
 
         internet = self._read_internet_coordinates()
-        if internet is not None:
+        if internet is not None and self._in_deployment_area(internet[0], internet[1]):
             latitude, longitude, note = internet
             self._write_coordinate_state(latitude, longitude, "internet")
             return latitude, longitude, "internet", note
 
+        if self.config.time.coordinate_max_distance_from_fallback_km > 0:
+            return fallback[0], fallback[1], "site", "Using configured deployment area, not a GPS fix"
         return fallback[0], fallback[1], "fallback", "GPS unavailable; using backup deployment coordinates"
+
+    def _in_deployment_area(self, latitude: float, longitude: float) -> bool:
+        cfg = self.config.time
+        limit = cfg.coordinate_max_distance_from_fallback_km
+        return (-90 <= latitude <= 90 and -180 <= longitude <= 180 and
+                (limit <= 0 or _haversine_km(latitude, longitude, cfg.fallback_latitude,
+                                             cfg.fallback_longitude) <= limit))
 
     def _read_internet_coordinates(self) -> tuple[float, float, str] | None:
         if not self.config.time.internet_coordinate_enabled:
@@ -560,7 +590,8 @@ class StationService:
         try:
             if str(data.get("source", "")).startswith("fallback"):
                 return None
-            return float(data["latitude"]), float(data["longitude"])
+            coords = float(data["latitude"]), float(data["longitude"])
+            return coords if self._in_deployment_area(*coords) else None
         except (KeyError, TypeError, ValueError):
             return None
 
@@ -745,7 +776,9 @@ class StationService:
                 time.sleep(sleep_seconds)
                 continue
             try:
-                self.run_ai_worker_once()
+                completed = self.run_ai_worker_once()
+                if completed and self.config.storage.daily_csv:
+                    continue
             except Exception:
                 LOGGER.exception("AI backlog worker cycle failed")
             time.sleep(sleep_seconds)
@@ -766,15 +799,7 @@ class StationService:
                 if ready_rows:
                     changed_days.update(self.process_audio_backlog_rows(ready_rows))
                     self._maybe_schedule_post_audio_reboot(ready_rows, now)
-        for day in sorted(changed_days):
-            export_day_csv(
-                self.store,
-                self.paths.logs_dir,
-                datetime.combine(day, datetime.min.time(), tzinfo=self.config.zoneinfo),
-                self.config.zoneinfo,
-                options=self._csv_export_options(),
-            )
-            self._trigger_drive_sync("AI worker CSV export")
+        self._export_changed_days(changed_days)
         return changed_days
 
     def planned_reboot_cleanup(self, now: datetime | None = None) -> set[date_type]:
@@ -1051,6 +1076,9 @@ class StationService:
         for row in self.store.pending_audio_events():
             period_start = from_iso(row["period_start_utc"])
             audio_path = Path(row["path"] or "")
+            if self.config.storage.daily_csv and row["ended_at_utc"] and row["path"] and audio_path.is_file():
+                # A successful first recording after startup may be shorter than five minutes.
+                continue
             if not row["path"] or not audio_path.exists():
                 if (now - period_start).total_seconds() < self.config.schedule.interval_seconds + current_file_grace_seconds:
                     continue
@@ -1132,6 +1160,8 @@ class StationService:
         return removed
 
     def _purge_audio_backlog_if_due(self, now: datetime) -> set:
+        if self.config.schedule.audio_backlog_purge_hour < 0:
+            return set()
         local = now.astimezone(self.config.zoneinfo)
         purge_hour = self.config.schedule.audio_backlog_purge_hour % 24
         purge_minute = max(0, min(59, int(self.config.schedule.audio_backlog_purge_minute)))
@@ -1314,7 +1344,7 @@ class StationService:
     def _sample_until(self, period_end: datetime, duration_seconds: int) -> None:
         deadline = time.monotonic() + duration_seconds
         sample_every = max(1, self.config.schedule.sensor_sample_seconds)
-        while True:
+        while time.monotonic() < deadline:
             try:
                 sample = self.sensors.sample()
                 self.store.insert_sensor_sample(sample)
@@ -1391,6 +1421,8 @@ class StationService:
         return is_night(value.hour, self.config.schedule.night_start_hour, self.config.schedule.night_end_hour)
 
     def _audio_recording_disabled(self, local: datetime) -> bool:
+        if self.config.schedule.audio_recording_disabled_start_hour < 0:
+            return False
         return is_night(
             local.hour,
             self.config.schedule.audio_recording_disabled_start_hour,

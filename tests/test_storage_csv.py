@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import csv
 
-from juara_station.csv_exporter import CsvExportOptions, export_main_csv
+from juara_station.csv_exporter import CsvExportOptions, export_day_csv, export_main_csv
 from juara_station.storage import BirdCall, BirdCandidate, DataStore, SensorSample, SoundDetection
 
 
@@ -76,6 +76,22 @@ def test_julice_csv_has_sensor_bird_calls_and_no_photo_columns(tmp_path: Path):
     assert rows[0]["Call 90"] == ""
 
 
+def test_optional_co2_and_queued_audio(tmp_path):
+    store = DataStore(tmp_path / "station.sqlite3")
+    start = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=5)
+    store.insert_sensor_sample(SensorSample(sampled_at=start, co2_ppm=502.0))
+    store.upsert_audio_event(start, "recorded", "/tmp/sample.wav", start, end, ai_status="pending")
+    store.upsert_interval_summary(start, end, start, "rtc")
+    options = CsvExportOptions(profile="julice_camera_trap")
+    path = export_main_csv(store, tmp_path, timezone.utc, options)
+    assert not list(csv.DictReader(path.open()))
+    assert len(store.list_intervals()) == 1
+    store.upsert_audio_event(start, "recorded", "/tmp/sample.wav", start, end, ai_status="done")
+    export_main_csv(store, tmp_path, timezone.utc, options)
+    assert list(csv.DictReader(path.open()))[0]["co2_ppm_avg"] == "502.000"
+
+
 def test_event_rows_coalesce_into_interval_without_sensor_data(tmp_path: Path):
     store = DataStore(tmp_path / "station.sqlite3")
     first = datetime(2026, 7, 3, 12, 1, tzinfo=timezone.utc)
@@ -93,3 +109,26 @@ def test_event_rows_coalesce_into_interval_without_sensor_data(tmp_path: Path):
     rows = list(csv.DictReader(csv_path.open()))
     assert len(rows) == 1
     assert rows[0]["Pi_Event"] == "Pi Restarted\nPower Loss"
+
+
+def test_daily_export_limits_all_data_to_local_day_and_keeps_history(tmp_path):
+    store = DataStore(tmp_path / "station.sqlite3")
+    zone = timezone(timedelta(hours=-4))
+    day = datetime(2026, 12, 22, tzinfo=zone)
+    legacy = tmp_path / "Julice Camera Trap July 2026.csv"
+    legacy.write_text("previous deployment")
+    for offset in (-5, 0, 1435, 1440):
+        t = day + timedelta(minutes=offset)
+        end = t + timedelta(minutes=5)
+        store.insert_sensor_sample(SensorSample(sampled_at=t, temperature_c=26.0))
+        store.upsert_audio_event(t, "recorded", "test.wav", t, end, ai_status="done")
+        store.save_sound_detections(t, "yamnet", [SoundDetection("Speech", 0.55)])
+        store.upsert_interval_summary(t, end, t, "ntp")
+    path = export_day_csv(store, tmp_path, day, zone,
+                          CsvExportOptions(profile="julice_camera_trap", daily=True))
+    assert path.name == "Julice-2026-12-22.csv"
+    with path.open(newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert [row["Timestamp"] for row in rows] == ["12/22/26 00:00.00", "12/22/26 23:55.00"]
+    assert all(row["yamnet_top_label"] == "Speech" for row in rows)
+    assert legacy.read_text() == "previous deployment"

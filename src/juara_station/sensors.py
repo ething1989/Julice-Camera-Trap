@@ -122,7 +122,7 @@ class SensorSuite:
         self._init_errors: list[str] = []
         self._max_init_errors = 50
         self._last_init_attempt_monotonic = 0.0
-        self._retry_init_seconds = 60.0
+        self._retry_init_seconds = 5.0
         if config.enabled:
             self._last_init_attempt_monotonic = time.monotonic()
             self._init_hardware()
@@ -144,12 +144,16 @@ class SensorSuite:
         errors: list[str] = []
         stagger_seconds = max(0.0, float(self.config.stagger_read_seconds))
         if self._bme is not None:
-            try:
-                readings.temperature_c = float(self._bme.temperature)
-                readings.humidity_pct = float(self._bme.relative_humidity)
-                readings.pressure_mmhg = float(self._bme.pressure) * HPA_TO_MMHG
-            except Exception as exc:  # Hardware libraries raise broad OSErrors/RuntimeErrors.
-                self._remember_error(f"BME280 read failed: {exc}")
+            for attempt in range(3):
+                try:
+                    readings.temperature_c = float(self._bme.temperature)
+                    readings.humidity_pct = float(self._bme.relative_humidity)
+                    readings.pressure_mmhg = float(self._bme.pressure) * HPA_TO_MMHG
+                    break
+                except Exception as exc:
+                    self._remember_error(f"BME280 read failed: {exc}")
+                    time.sleep(0.15)
+            else:
                 errors.append("BME Connection")
                 self._bme = None
         elif self.config.enabled:
@@ -157,10 +161,14 @@ class SensorSuite:
         if stagger_seconds:
             time.sleep(stagger_seconds)
         if self._veml is not None:
-            try:
-                readings.lux = float(self._veml.lux)
-            except Exception as exc:
-                self._remember_error(f"VEML7700 read failed: {exc}")
+            for attempt in range(3):
+                try:
+                    readings.lux = float(self._veml.lux)
+                    break
+                except Exception as exc:
+                    self._remember_error(f"VEML7700 read failed: {exc}")
+                    time.sleep(0.15)
+            else:
                 errors.append("LUX Connection")
                 self._veml = None
         elif self.config.enabled:
@@ -235,10 +243,14 @@ class SensorSuite:
                     self._remember_error("BME680 fallback active")
                 except Exception as fallback_exc:
                     self._remember_error(f"BME680 init failed: {fallback_exc}")
-            try:
-                self._veml = adafruit_veml7700.VEML7700(i2c, address=self.config.veml7700_address)
-            except Exception as exc:
-                self._remember_error(f"VEML7700 init failed: {exc}")
+            if self._veml is None:
+                for attempt in range(3):
+                    try:
+                        self._veml = adafruit_veml7700.VEML7700(i2c, address=self.config.veml7700_address)
+                        break
+                    except Exception as exc:
+                        self._remember_error(f"VEML7700 init failed: {exc}")
+                        time.sleep(0.15)
             if self.config.scd41_enabled:
                 try:
                     import adafruit_scd4x

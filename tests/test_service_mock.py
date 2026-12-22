@@ -53,6 +53,19 @@ def test_mock_interval_creates_csv_and_deletes_audio_without_media_folders(tmp_p
     assert not (tmp_path / "usb" / "Photos").exists()
 
 
+def test_rejects_bad_cached_coordinates_and_keeps_regional_fallback(tmp_path):
+    config = _mock_config(tmp_path, time=TimeConfig(
+        gps_enabled=False, coordinate_max_distance_from_fallback_km=150,
+        internet_coordinate_enabled=False,
+    ))
+    service = StationService(config, resolve_paths(config.storage), mock=True)
+    service._write_coordinate_state(3.45, 55.04, "gps")
+    assert service._read_coordinate_state() is None
+    assert service._select_active_coordinates()[2] == "site"
+    service._write_coordinate_state(-16.68, -56.90, "gps")
+    assert service._select_active_coordinates()[2] == "past"
+
+
 def test_drive_sync_trigger_is_nonblocking_and_uses_configured_command(tmp_path: Path, monkeypatch):
     calls = []
 

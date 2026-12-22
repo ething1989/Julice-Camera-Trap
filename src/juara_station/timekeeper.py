@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import json
 import select
 import shlex
@@ -9,7 +10,7 @@ import subprocess
 import time
 
 from .config import TimeConfig
-from .storage import DataStore, from_iso, utc_now
+from .storage import DataStore, utc_now
 
 
 UTC = timezone.utc
@@ -35,6 +36,10 @@ class TimeKeeper:
         self.store = store
 
     def now(self, fallback_step: timedelta = timedelta(minutes=5)) -> TimeReading:
+        if self._system_synchronized():
+            now = utc_now()
+            self.store.update_time_state(now, 0)
+            return TimeReading(now, "ntp")
         gps = self._read_gps_time()
         rtc = self._read_rtc_time()
         state = self.store.get_time_state()
@@ -65,10 +70,13 @@ class TimeKeeper:
             self.store.update_time_state(rtc, bad_count)
             return TimeReading(rtc, "rtc")
 
-        last = state["last_timestamp_utc"]
-        fallback = (from_iso(last) + fallback_step) if last else utc_now()
+        # Sensor samples are stamped by the OS. A saved timestamp can be months old.
+        fallback = utc_now()
         self.store.update_time_state(fallback, bad_count)
         return TimeReading(fallback, "estimated", "GPS and RTC unavailable")
+
+    def _system_synchronized(self) -> bool:
+        return Path("/run/systemd/timesync/synchronized").exists()
 
     def _read_gps_time(self) -> datetime | None:
         if not self.config.gps_enabled:
@@ -95,7 +103,9 @@ class TimeKeeper:
             if packet.get("mode", 0) < 2:
                 continue
             try:
-                return datetime.fromisoformat(packet["time"].replace("Z", "+00:00")).astimezone(UTC)
+                gps_time = datetime.fromisoformat(packet["time"].replace("Z", "+00:00")).astimezone(UTC)
+                if gps_time.year >= 2026:
+                    return gps_time
             except ValueError:
                 continue
         return None

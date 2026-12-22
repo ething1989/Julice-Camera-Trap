@@ -80,6 +80,14 @@ class SoundDetection:
 
 
 class DataStore:
+    export_bounds: tuple[str, str] = ("", "9999-12-31T23:59:59+00:00")
+
+    def for_export(self, start: datetime, end: datetime):
+        from copy import copy
+        view = copy(self)
+        view.export_bounds = to_utc_iso(start), to_utc_iso(end)
+        return view
+
     def __init__(self, path: Path):
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -775,8 +783,18 @@ class DataStore:
                 )
             )
 
-    def list_intervals(self) -> list[sqlite3.Row]:
+    def list_intervals(self, *, completed_only: bool = False) -> list[sqlite3.Row]:
         with self.connect() as conn:
+            if completed_only:
+                return list(conn.execute("""
+                    SELECT i.* FROM intervals i
+                    WHERE i.period_start_utc >= ? AND i.period_start_utc < ? AND NOT EXISTS (
+                        SELECT 1 FROM audio_events a
+                        WHERE a.period_start_utc = i.period_start_utc
+                        AND a.status = 'recorded' AND a.ai_status IN ('pending', 'retry')
+                    )
+                    ORDER BY i.period_start_utc
+                """, self.export_bounds))
             return list(conn.execute("SELECT * FROM intervals ORDER BY period_start_utc ASC"))
 
     def list_bird_call_candidates(self) -> list[sqlite3.Row]:
@@ -786,8 +804,9 @@ class DataStore:
                     """
                     SELECT period_start_utc, call_index, start_seconds, end_seconds, rank, species, confidence
                     FROM bird_call_candidates
+                    WHERE period_start_utc >= ? AND period_start_utc < ?
                     ORDER BY period_start_utc ASC, call_index ASC, rank ASC
-                    """
+                    """, self.export_bounds
                 )
             )
 
@@ -798,8 +817,9 @@ class DataStore:
                     """
                     SELECT period_start_utc, source, rank, label, score, category
                     FROM sound_detections
+                    WHERE period_start_utc >= ? AND period_start_utc < ?
                     ORDER BY period_start_utc ASC, source ASC, rank ASC, score DESC, label ASC
-                    """
+                    """, self.export_bounds
                 )
             )
 
@@ -810,8 +830,9 @@ class DataStore:
                     """
                     SELECT period_start_utc, source, error
                     FROM sound_analysis_errors
+                    WHERE period_start_utc >= ? AND period_start_utc < ?
                     ORDER BY period_start_utc ASC, source ASC
-                    """
+                    """, self.export_bounds
                 )
             )
 
@@ -822,8 +843,9 @@ class DataStore:
                     """
                     SELECT period_start_utc, error, source, details
                     FROM interval_errors
+                    WHERE period_start_utc >= ? AND period_start_utc < ?
                     ORDER BY period_start_utc ASC, error ASC, source ASC, details ASC
-                    """
+                    """, self.export_bounds
                 )
             )
 

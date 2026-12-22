@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Julice repository after startup and nightly
+
+[Timer]
+OnBootSec=6min
+OnCalendar=*-*-* 03:10:00
+RandomizedDelaySec=120s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

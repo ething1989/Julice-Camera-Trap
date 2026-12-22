@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import csv
+import json
 import logging
 import os
 import shutil
@@ -66,6 +67,8 @@ class BirdNetRunner:
     ) -> dict[datetime, list[BirdCall]]:
         if not jobs:
             return {}
+        if self.config.lite_model_path:
+            return {job.period_start: self._stream_lite(job.audio_path, night) for job in jobs}
         output_dir.mkdir(parents=True, exist_ok=True)
         try:
             with tempfile.TemporaryDirectory(prefix="juara-birdnet-") as temp_dir:
@@ -98,6 +101,24 @@ class BirdNetRunner:
             if not self.config.keep_work_outputs:
                 shutil.rmtree(output_dir, ignore_errors=True)
 
+    def _stream_lite(self, audio_path: Path, night: bool) -> list[BirdCall]:
+        cfg = self.config
+        with tempfile.TemporaryDirectory(prefix="juara-lite-") as tmp:
+            wav = Path(tmp) / "input.wav"
+            self._prepare_audio_input(audio_path, wav)
+            cmd = [cfg.python or sys.executable, str(Path(__file__).with_name("birdnet_lite.py")),
+                   str(wav), str(cfg.lite_model_path), str(cfg.lite_labels_path), str(self._species_list_path()),
+                   str(cfg.sensitivity_night if night else cfg.sensitivity_day),
+                   str(cfg.min_confidence), str(min(cfg.min_confidence, cfg.candidate_min_confidence))]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=480)
+            if proc.returncode:
+                raise RuntimeError(f"BirdNET Lite failed: {proc.stderr[-500:]}")
+            result = json.loads(proc.stdout)
+            LOGGER.info("BirdNET Lite: %s windows, %s regional labels, %s calls",
+                        result["windows"], result["species"], len(result["calls"]))
+            return [BirdCall(t, t + 3, tuple(BirdCandidate(*c) for c in candidates))
+                    for t, candidates in result["calls"]]
+
     def prewarm(self, output_dir: Path, recorded_at: datetime, night: bool) -> None:
         if self.config.use_subprocess or self.config.python:
             return
@@ -113,7 +134,7 @@ class BirdNetRunner:
 
     def _prepare_audio_input(self, source: Path, target: Path) -> None:
         gain_db = self.config.audio_gain_db
-        if gain_db == 0:
+        if gain_db == 0 and not self.config.lite_model_path:
             try:
                 os.symlink(source.resolve(), target)
             except OSError:
@@ -122,6 +143,7 @@ class BirdNetRunner:
         target.parent.mkdir(parents=True, exist_ok=True)
         command = [
             self.config.ffmpeg_command,
+            "-nostdin",
             "-y",
             "-hide_banner",
             "-loglevel",

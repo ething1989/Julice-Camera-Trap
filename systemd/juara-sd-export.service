@@ -1,0 +1,11 @@
+[Unit]
+Description=Export completed Julice intervals from SD without delaying recording
+
+[Service]
+Type=oneshot
+User=juara2026pi5
+WorkingDirectory=/opt/juara-wildlife-station
+ExecStart=-/opt/juara-wildlife-station/.venv/bin/python /usr/local/bin/julice-sd-summary.py /var/lib/juara-station/state
+ExecStart=/opt/juara-wildlife-station/.venv/bin/juara-station --config /etc/juara-station.toml export-csv
+Nice=10
+TimeoutStartSec=180

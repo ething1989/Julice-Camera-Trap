@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from datetime import timedelta
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from io import StringIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,6 +24,7 @@ YAMNET_CATEGORY_COLUMNS = [f"yamnet_{category}_score" for category in YAMNET_CAT
 
 @dataclass(frozen=True)
 class CsvExportOptions:
+    daily: bool = False
     filename: str = "juara_station.csv"
     profile: str = "standard"
     latitude: float | None = None
@@ -80,6 +81,7 @@ JULICE_CAMERA_TRAP_COLUMNS = [
     "Humidity",
     "Lux",
     "mmHg",
+    "co2_ppm_avg",
     "Pi_cpu_temp",
     "lat",
     "lon",
@@ -118,6 +120,10 @@ def export_day_csv(
     zone: ZoneInfo,
     options: CsvExportOptions | None = None,
 ) -> Path:
+    if options and options.daily:
+        start = local_day.astimezone(zone).replace(hour=0, minute=0, second=0, microsecond=0)
+        store = store.for_export(start, start + timedelta(days=1))
+        options = replace(options, filename=f"Julice-{start.date()}.csv")
     return export_main_csv(store, logs_dir, zone, options=options)
 
 
@@ -128,7 +134,11 @@ def export_main_csv(
     options: CsvExportOptions | None = None,
 ) -> Path:
     options = options or CsvExportOptions()
-    rows = _coalesce_event_only_rows(store.list_intervals(), options.interval_seconds)
+    rows = _coalesce_event_only_rows(store.list_intervals(completed_only=True), options.interval_seconds)
+    if options.daily:
+        rows = [row for row in rows if row["audio_status"] and not _is_event_only_row(row)]
+        if not rows:
+            return logs_dir / options.filename
     call_rows_by_interval = _bird_call_rows_by_interval(store)
     taxon_rollups_by_interval = _bird_taxon_rollups_by_interval(store, options.birdnet_species_list_path)
     yamnet_summaries_by_interval = _yamnet_summaries_by_interval(store)
@@ -136,6 +146,8 @@ def export_main_csv(
     errors_by_interval = _errors_by_interval(store)
     julice_profile = options.profile == "julice_camera_trap"
     columns = list(JULICE_CAMERA_TRAP_COLUMNS if julice_profile else CSV_COLUMNS)
+    if julice_profile and not any(row["co2_ppm_avg"] is not None for row in rows):
+        columns.remove("co2_ppm_avg")
     output = StringIO()
     writer = csv.DictWriter(output, fieldnames=columns, extrasaction="ignore")
     writer.writeheader()
@@ -170,6 +182,16 @@ def export_main_csv(
                 )
             )
     path = logs_dir / options.filename
+    if options.daily:
+        if path.exists():
+            with path.open(newline="") as f:
+                old = {r["Timestamp"] for r in csv.DictReader(f)}
+            if old.difference(r["Timestamp"] for r in csv.DictReader(StringIO(output.getvalue()))):
+                raise ValueError(f"Refusing to lose existing timestamps in {path}")
+            if path.read_bytes() == output.getvalue().encode():
+                return path
+        atomic_replace_text(path, output.getvalue())
+        return path
     atomic_replace_text(path, output.getvalue())
     for old_path in logs_dir.glob("*_juara_station.csv"):
         old_path.unlink(missing_ok=True)
@@ -336,12 +358,13 @@ def _row_to_julice_csv(
         "Humidity": _round(row["humidity_pct_avg"]),
         "Lux": _round(row["lux_avg"]),
         "mmHg": _round(row["pressure_mmhg_avg"]),
+        "co2_ppm_avg": _round(row["co2_ppm_avg"]),
         "Pi_cpu_temp": _round(row["cpu_temp_c_avg"]),
         "lat": _round(options.latitude),
         "lon": _round(options.longitude),
-        "species_richness": row["bird_species_richness"] or "",
-        "total_calls": row["bird_total_calls"] or "",
-        "total_species": row["bird_total_species"] or "",
+        "species_richness": row["bird_species_richness"] if row["audio_status"] == "recorded" else "",
+        "total_calls": row["bird_total_calls"] if row["audio_status"] == "recorded" else "",
+        "total_species": row["bird_total_species"] if row["audio_status"] == "recorded" else "",
         "top_species": row["bird_top_species"] or "",
         **_taxon_csv_values(taxon_rollup or {}, prefix="top_"),
         "shannon_index": _round(row["bird_shannon_index"]),
@@ -364,6 +387,7 @@ def _julice_time_source(value: str) -> str:
         "gps_rtc_corrected": "GPS",
         "gps_rtc_resync": "GPS",
         "rtc": "RTC",
+        "ntp": "NTP",
         "estimated": "Pi CLK",
         "system": "Pi CLK",
         "backfill": "Pi CLK",

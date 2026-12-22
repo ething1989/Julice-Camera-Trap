@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Apply only station Python code, never a site config, model, data file or installer.
+set -euo pipefail
+umask 022
+[[ $(hostname) == julice-pi5 ]] || exit 1
+exec 8>/run/juara-station-update.lock
+flock -n 8 || exit 0
+base=/var/lib/juara-station
+repo=$base/git/Julice-Camera-Trap
+user=juara2026pi5
+app=/opt/juara-wildlife-station
+marker=/var/lib/juara-station/julice-code.commit
+origin=https://github.com/ething1989/Julice-Camera-Trap.git
+as_user() { runuser -u "$user" -- "$@"; }
+repo_git() { as_user git -C "$repo" "$@"; }
+[[ $(repo_git remote get-url origin) == "$origin" ]] || exit 1
+if ! as_user env GIT_TERMINAL_PROMPT=0 timeout 120 git -C "$repo" fetch --no-tags origin main; then
+    echo "Offline or Git unavailable; retaining installed code"
+    exit 0
+fi
+new=$(repo_git rev-parse FETCH_HEAD)
+old=$(cat "$marker")
+if [[ $new == "$old" ]]; then echo "Already installed $old"; exit 0; fi
+repo_git merge-base --is-ancestor "$old" "$new" || { echo "Not a fast-forward"; exit 1; }
+stage=$(mktemp -d /var/tmp/juara-update.XXXXXXXX)
+chmod 755 "$stage"
+trap 'rm -rf -- "$stage"' EXIT
+repo_git archive "$new" src/juara_station | tar -x -C "$stage"
+[[ -z $(find "$stage/src" -type l -print -quit) ]] || exit 1
+as_user env PYTHONPATH="$stage/src" "$app/.venv/bin/python" -B - <<'PY'
+import os
+from pathlib import Path
+from juara_station import service, cli
+from juara_station.config import load_config
+assert Path(service.__file__).is_relative_to(Path(os.environ['PYTHONPATH']))
+c = load_config('/etc/juara-station.toml')
+assert c.storage.daily_csv and c.birdnet.lite_model_path.is_file()
+assert c.storage.root == Path('/var/lib/juara-station/local')
+PY
+if diff -qr --exclude=__pycache__ "$stage/src/juara_station" "$app/src/juara_station" >/dev/null; then
+    echo "$new" > "$marker"
+    echo "Confirmed installed source $new"
+    exit 0
+fi
+backup=$(mktemp -d "$base/update-backups/Julice-XXXXXXXX")
+cp -a "$app/src/juara_station" "$backup/"
+restore() {
+    trap - ERR
+    systemctl stop juara-station juara-ai-worker || true
+    rsync -a --delete "$backup/juara_station/" "$app/src/juara_station/"
+    systemctl start juara-station juara-ai-worker
+    echo "Restored $old from $backup" >&2
+    exit 1
+}
+trap restore ERR
+systemctl stop juara-station juara-ai-worker
+rsync -a --delete "$stage/src/juara_station/" "$app/src/juara_station/"
+systemctl start juara-station juara-ai-worker
+sleep 25
+systemctl is-active --quiet juara-station
+systemctl is-active --quiet juara-ai-worker
+echo "$new" > "$marker.tmp"
+mv "$marker.tmp" "$marker"
+trap - ERR
+echo "Installed $new; previous code in $backup"

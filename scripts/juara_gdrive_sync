@@ -11,7 +11,6 @@ REMOTE_NAME="${JUARA_GDRIVE_REMOTE:-juara-gdrive}"
 REMOTE_DIR="${JUARA_GDRIVE_DIR:-Julice Camera Trap July 2026}"
 LOG_PATH="${JUARA_GDRIVE_LOG:-/var/log/juara-gdrive-sync.log}"
 LOCK_PATH="${JUARA_GDRIVE_LOCK:-/run/lock/juara-gdrive-sync.lock}"
-PREFLIGHT_TIMEOUT_SECONDS="${JUARA_GDRIVE_PREFLIGHT_TIMEOUT_SECONDS:-60}"
 COPY_TIMEOUT_SECONDS="${JUARA_GDRIVE_COPY_TIMEOUT_SECONDS:-900}"
 
 log() {
@@ -56,40 +55,29 @@ if ! flock -n 9; then
   exit 0
 fi
 
-if ! run_with_timeout "remote preflight" "$PREFLIGHT_TIMEOUT_SECONDS" rclone about "${REMOTE_NAME}:" >/dev/null 2>&1; then
-  log "remote ${REMOTE_NAME}: is not reachable or not logged in yet"
-  exit 0
+filters=(--filter '+ /Julice-????-??-??.csv')
+if ! compgen -G "$LOCAL_ROOT/Julice-????-??-??.csv" >/dev/null; then
+  filters+=(--filter '+ /Julice Camera Trap*.csv')
 fi
-
 log "starting CSV copy to ${REMOTE_NAME}:${REMOTE_DIR}"
 run_with_timeout "CSV sync" "$COPY_TIMEOUT_SECONDS" \
   rclone copy "$LOCAL_ROOT" "${REMOTE_NAME}:${REMOTE_DIR}" \
   --fast-list \
-  --transfers 2 \
-  --checkers 4 \
+  --transfers 1 \
+  --checkers 2 \
+  --tpslimit 2 \
+  --retries-sleep 60s \
   --retries 3 \
   --low-level-retries 10 \
-  --exclude '**/juara_environment_samples.csv' \
-  --exclude '**/juara_photo_diagnostics.csv' \
-  --include '*.csv' \
-  --include '*.CSV' \
-  --exclude '*' \
-  --exclude '*.wav' \
-  --exclude '*.tmp' \
-  --exclude '*.part' \
+  --checksum \
+  "${filters[@]}" \
+  --filter '- **' \
   --log-file "$LOG_PATH" \
   --log-level INFO
 status=$?
 if [ "$status" -eq 0 ]; then
   log "CSV sync complete"
-  run_with_timeout "remote CSV cleanup" "$COPY_TIMEOUT_SECONDS" \
-    rclone delete "${REMOTE_NAME}:${REMOTE_DIR}" \
-    --include '**/juara_environment_samples.csv' \
-    --include '**/juara_photo_diagnostics.csv' \
-    --exclude '*' \
-    --log-file "$LOG_PATH" \
-    --log-level INFO || true
 else
   log "sync failed with status $status"
 fi
-exit 0
+exit "$status"

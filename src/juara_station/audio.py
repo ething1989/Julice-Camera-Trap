@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 import subprocess
+import signal
 import wave
 
 from .config import AudioConfig, AudioModeConfig
@@ -37,7 +38,22 @@ class AudioRecorder:
             self._configure_mixer_once(device)
             command = self._command(output_path, duration_seconds, mode, device)
             try:
-                proc = subprocess.run(command, check=False, capture_output=True, text=True, timeout=duration_seconds + 300)
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                    try:
+                        stdout, stderr = proc.communicate(timeout=duration_seconds + 1)
+                    except subprocess.TimeoutExpired:
+                        # SIGINT lets arecord close the WAV header even after a USB overrun.
+                        proc.send_signal(signal.SIGINT)
+                        try:
+                            proc.communicate(timeout=4)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            proc.communicate()
+                        seconds = _usable_seconds(output_path)
+                        if seconds >= 6:
+                            return RecordingResult(output_path, started, utc_now(), "recorded",
+                                                   f"Partial recording: {seconds:.1f}s after timeout")
+                        raise
             except (OSError, subprocess.SubprocessError) as exc:
                 error = str(exc)
                 errors.append(f"{device}: {error}")
@@ -47,7 +63,7 @@ class AudioRecorder:
                 continue
             if proc.returncode == 0:
                 return RecordingResult(output_path, started, utc_now(), "recorded")
-            error = (proc.stderr or proc.stdout or f"arecord exited {proc.returncode}").strip()
+            error = (stderr or stdout or f"arecord exited {proc.returncode}").strip()
             errors.append(f"{device}: {error}")
             if not _audio_device_missing_error(error):
                 break
@@ -113,6 +129,18 @@ class AudioRecorder:
             if parsed and parsed not in discovered:
                 discovered.append(parsed)
         return discovered
+
+
+def _usable_seconds(path: Path) -> float:
+    try:
+        with wave.open(str(path), "rb") as wav:
+            width = wav.getnchannels() * wav.getsampwidth()
+            frames = 0
+            while chunk := wav.readframes(48000):
+                frames += len(chunk) // width
+            return frames / wav.getframerate()
+    except (OSError, EOFError, wave.Error):
+        return 0.0
 
 
 def _parse_arecord_hardware_line(line: str) -> str | None:

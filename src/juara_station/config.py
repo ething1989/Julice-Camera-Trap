@@ -31,6 +31,7 @@ class StorageConfig:
     require_usb: bool = False
     csv_filename: str = "Julice Camera Trap July 2026.csv"
     csv_profile: str = "julice_camera_trap"
+    daily_csv: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,8 @@ class BirdNetConfig:
     workers: int = 1
     batch_size: int = 1
     fast_tflite: bool = False
+    lite_model_path: Path | None = None
+    lite_labels_path: Path | None = None
     sf_threshold: float = 0.005
 
 

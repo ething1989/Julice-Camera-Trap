@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh Julice SD files every five minutes
+
+[Timer]
+OnBootSec=100s
+OnCalendar=*-*-* *:02/5:30
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

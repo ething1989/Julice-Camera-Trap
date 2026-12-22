@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+active=$(nmcli -g GENERAL.CONNECTION device show wlan0)
+nmcli -w 10 device wifi rescan ifname wlan0 || true
+sleep 4
+visible=$(nmcli -t -f SSID device wifi list ifname wlan0 --rescan no)
+if grep -Fxq NetworkPi <<<"$visible"; then
+    if [[ $active != NetworkPi ]]; then
+        nmcli -w 35 connection up id NetworkPi ifname wlan0 || true
+    fi
+elif [[ $active != JULICE ]] && grep -Fxq JULICE <<<"$visible"; then
+    nmcli -w 35 connection up id JULICE ifname wlan0 || true
+fi
+active=$(nmcli -g GENERAL.CONNECTION device show wlan0)
+if [[ $active == NetworkPi ]]; then
+    if [[ ! -e /run/juara-setup ]]; then
+        touch /run/juara-setup
+        systemctl start --no-block juara-safe-git-update.service
+    fi
+    echo 'Setup: NetworkPi'
+else
+    rm -f /run/juara-setup
+    echo "Run: $active"
+fi

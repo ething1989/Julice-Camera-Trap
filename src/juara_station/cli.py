@@ -128,6 +128,23 @@ def _export(args) -> None:
     else:
         local_day = utc_now().astimezone(config.zoneinfo)
     service = StationService(config, paths, mock=args.mock, ai_only=True)
+    if config.storage.daily_csv and not args.date:
+        # Catch up delayed jobs even if they completed after local midnight.
+        from datetime import timedelta
+        with store.connect() as conn:
+            days = conn.execute("""
+                SELECT DISTINCT substr(period_start_utc,1,10) FROM audio_events
+                WHERE updated_at_utc >= datetime('now','-2 days')
+                AND status = 'recorded' AND ai_status = 'done'
+            """).fetchall()
+        extra_days = {local_day.date() - timedelta(days=1)}
+        for row in days:
+            for hour in (0, 23):
+                dt = datetime.fromisoformat(f"{row[0]}T{hour:02d}:00:00+00:00")
+                extra_days.add(dt.astimezone(config.zoneinfo).date())
+        for day in sorted(extra_days - {local_day.date()}):
+            export_day_csv(store, paths.logs_dir, datetime.combine(day, datetime.min.time(), config.zoneinfo),
+                           config.zoneinfo, service._csv_export_options())
     print(
         export_day_csv(
             store,

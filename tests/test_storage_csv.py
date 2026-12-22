@@ -114,7 +114,7 @@ def test_event_rows_coalesce_into_interval_without_sensor_data(tmp_path: Path):
 def test_daily_export_limits_all_data_to_local_day_and_keeps_history(tmp_path):
     store = DataStore(tmp_path / "station.sqlite3")
     zone = timezone(timedelta(hours=-4))
-    day = datetime(2026, 12, 22, tzinfo=zone)
+    day = datetime(2025, 12, 22, tzinfo=zone)
     legacy = tmp_path / "Julice Camera Trap July 2026.csv"
     legacy.write_text("previous deployment")
     for offset in (-5, 0, 1435, 1440):
@@ -126,9 +126,9 @@ def test_daily_export_limits_all_data_to_local_day_and_keeps_history(tmp_path):
         store.upsert_interval_summary(t, end, t, "ntp")
     path = export_day_csv(store, tmp_path, day, zone,
                           CsvExportOptions(profile="julice_camera_trap", daily=True))
-    assert path.name == "Julice-2026-12-22.csv"
+    assert path.name == "Julice-2025-12-22.csv"
     with path.open(newline="") as f:
         rows = list(csv.DictReader(f))
-    assert [row["Timestamp"] for row in rows] == ["12/22/26 00:00.00", "12/22/26 23:55.00"]
+    assert [row["Timestamp"] for row in rows] == ["12/22/25 00:00.00", "12/22/25 23:55.00"]
     assert all(row["yamnet_top_label"] == "Speech" for row in rows)
     assert legacy.read_text() == "previous deployment"

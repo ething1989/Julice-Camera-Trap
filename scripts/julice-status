@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd /var/lib/juara-station
+pause=/run/juara-usb-hold
+case "${1:-}" in
+    status)
+        echo "Julice Pi5 - $(date -Is) - $(uptime -p)"
+        for unit in juara-station juara-ai-worker juara-sd-export.timer juara-networkpi-maintenance.timer; do
+            echo "$unit: $(systemctl is-active "$unit")"
+        done
+        df -h --output=avail,pcent /var/lib/juara-station | tail -1 | awk '{print "SD free: "$1" ("$2" used)"}'
+        if [[ -e "$pause" ]]; then echo 'USB copies paused'; fi
+        lsblk -o NAME,LABEL,MOUNTPOINTS
+        journalctl -u juara-networkpi-maintenance -n 5 --no-pager -o cat
+        tail -4 /var/log/juara-gdrive-sync.log
+        python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect("file:state/station.sqlite3?mode=ro", uri=True, timeout=5)
+print("Recent samples: local time, C, humidity %, mmHg, lux")
+for row in db.execute("""select datetime(sampled_at_utc,'localtime'),round(temperature_c,2),
+                         round(humidity_pct,2),round(pressure_mmhg,2),lux
+                         from sensor_samples order by sampled_at_utc desc limit 4"""):
+    print(*row)
+print("Recent audio: local start, recorder, AI, seconds, ACI, bird calls, top sound")
+for row in db.execute("""select datetime(a.period_start_utc,'localtime'),status,ai_status,
+                         acoustic_duration_s,round(acoustic_aci,2),bird_total_calls,
+                         (select label from sound_detections s where s.period_start_utc=a.period_start_utc
+                          and s.source='yamnet' and rank=1 limit 1)
+                         from audio_events a left join intervals i using(period_start_utc)
+                         order by a.period_start_utc desc limit 5"""):
+    print(*row)
+PY
+        ;;
+    eject|resume|shutdown)
+        exec 9>/run/juara-usb-export.lock
+        flock -w 90 9 || { echo "USB busy. Do not remove."; exit 1; }
+        if [[ $1 == resume ]]; then
+            rm -f "$pause"
+            echo "USB copies enabled for next cycle."
+            exit 0
+        fi
+        touch "$pause"
+        sync
+        if mountpoint -q /mnt/juara_usb; then umount /mnt/juara_usb; fi
+        uuid=$(awk '$2=="/mnt/juara_usb" {print $1}' /etc/fstab)
+        [[ $uuid == UUID=* ]] || exit 1
+        if findmnt -rn -S "$uuid" >/dev/null; then echo "Still mounted. Do not pull."; exit 1; fi
+        if [[ $1 == shutdown ]]; then
+            systemctl poweroff --no-block
+            echo "Shutdown requested. Wait for activity to stop."
+        else
+            echo "USB unmounted. Safe to remove. Copies paused until Resume or reboot."
+        fi
+        ;;
+    *) exit 2 ;;
+esac

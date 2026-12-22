@@ -257,7 +257,7 @@ class StationService:
                 str(audio_result.path) if audio_result.path else None,
                 audio_result.started_at,
                 audio_result.ended_at,
-                ai_status="done" if audio_result.status != "recorded" else None,
+                ai_status="done" if audio_result.status != "recorded" else "pending",
                 error=audio_result.error,
             )
             if audio_result.status != "recorded":
@@ -1141,7 +1141,7 @@ class StationService:
             except OSError:
                 continue
             row = self.store.audio_event_for_path(audio_path)
-            if row is None and age_seconds < min_orphan_age_seconds:
+            if age_seconds < min_orphan_age_seconds:
                 continue
             if row is not None and row["status"] == "recorded" and row["ai_status"] in ("pending", "retry"):
                 continue

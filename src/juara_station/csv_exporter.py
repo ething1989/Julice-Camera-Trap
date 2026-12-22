@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from datetime import timedelta
 from dataclasses import dataclass, replace
 from io import StringIO
@@ -136,7 +136,9 @@ def export_main_csv(
     options = options or CsvExportOptions()
     rows = _coalesce_event_only_rows(store.list_intervals(completed_only=True), options.interval_seconds)
     if options.daily:
-        rows = [row for row in rows if row["audio_status"] and not _is_event_only_row(row)]
+        now = datetime.now(timezone.utc)
+        rows = [row for row in rows if row["audio_status"] and not _is_event_only_row(row)
+                and from_iso(row["period_end_utc"]) <= now]
         if not rows:
             return logs_dir / options.filename
     call_rows_by_interval = _bird_call_rows_by_interval(store)
@@ -184,9 +186,13 @@ def export_main_csv(
     path = logs_dir / options.filename
     if options.daily:
         if path.exists():
+            def bins(stream):
+                for r in csv.DictReader(stream):
+                    stamp = datetime.strptime(r["Timestamp"], "%m/%d/%y %H:%M.%S")
+                    yield stamp.replace(minute=stamp.minute // 5 * 5, second=0)
             with path.open(newline="") as f:
-                old = {r["Timestamp"] for r in csv.DictReader(f)}
-            if old.difference(r["Timestamp"] for r in csv.DictReader(StringIO(output.getvalue()))):
+                old = set(bins(f))
+            if old.difference(bins(StringIO(output.getvalue()))):
                 raise ValueError(f"Refusing to lose existing timestamps in {path}")
             if path.read_bytes() == output.getvalue().encode():
                 return path

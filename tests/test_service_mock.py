@@ -66,6 +66,19 @@ def test_rejects_bad_cached_coordinates_and_keeps_regional_fallback(tmp_path):
     assert service._select_active_coordinates()[2] == "past"
 
 
+def test_retry_after_reboot_does_not_delete_open_recording(tmp_path):
+    from datetime import datetime, timezone
+    config = _mock_config(tmp_path)
+    service = StationService(config, resolve_paths(config.storage), mock=True)
+    now = datetime.now(timezone.utc)
+    path = service._audio_path(now)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    service.store.upsert_audio_event(now, "planned_reboot_partial", str(path), ai_status="done")
+    path.write_bytes(b"new recording")
+    service._cleanup_stale_audio_files(now)
+    assert path.read_bytes() == b"new recording"
+
+
 def test_drive_sync_trigger_is_nonblocking_and_uses_configured_command(tmp_path: Path, monkeypatch):
     calls = []
 

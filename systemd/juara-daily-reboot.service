@@ -3,5 +3,5 @@ Description=Daily Juara station reboot
 
 [Service]
 Type=oneshot
-TimeoutStartSec=240
-ExecStart=/usr/local/bin/juara-planned-reboot
+TimeoutStartSec=900
+ExecStart=/usr/local/sbin/julice-reboot-guard

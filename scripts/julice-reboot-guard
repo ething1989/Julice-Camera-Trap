@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+exec 8>/run/juara-station-update.lock
+flock -w 60 8
+exec 9>/run/juara-usb-export.lock
+flock -w 500 9
+if mountpoint -q /mnt/juara_usb; then
+    sync -f /mnt/juara_usb
+    umount /mnt/juara_usb
+fi
+sync
+if [[ ${1:-} == --check ]]; then
+    echo 'No USB or update in progress'
+    exit 0
+fi
+exec /usr/local/bin/juara-planned-reboot

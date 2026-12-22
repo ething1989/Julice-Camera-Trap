@@ -11,7 +11,7 @@ from juara_station.paths import atomic_replace_text
 
 
 def export(state, now):
-    columns = ("temperature_c", "humidity_pct", "pressure_mmhg", "lux", "cpu_temp_c")
+    columns = ("temperature_c", "humidity_pct", "pressure_mmhg", "lux", "cpu_temp_c", "co2_ppm")
     aggregates = ",".join(f"round(avg({c}),4),count({c})" for c in columns)
     out = state / "environment-5min"
     out.mkdir(exist_ok=True)

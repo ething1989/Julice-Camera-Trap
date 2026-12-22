@@ -71,3 +71,44 @@ def test_scd41_sample_is_optional():
     sample = suite.sample()
 
     assert sample.co2_ppm == 456.0
+
+
+def test_lux_retries_do_not_restart_co2_or_bme(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    class Scd(GoodScd41):
+        starts = 0
+
+        def __init__(self, bus, address):
+            assert address == 0x62
+
+        def start_periodic_measurement(self):
+            Scd.starts += 1
+            if Scd.starts == 1:
+                raise OSError("no response")
+
+    def missing_lux(*args, **kwargs):
+        raise OSError("no response")
+
+    for module, attrs in {
+        "board": dict(SDA=2, SCL=3),
+        "busio": dict(I2C=lambda scl, sda: object()),
+        "adafruit_bme280": dict(basic=None),
+        "adafruit_veml7700": dict(VEML7700=missing_lux),
+        "adafruit_scd4x": dict(SCD4X=Scd),
+    }.items():
+        monkeypatch.setitem(sys.modules, module, SimpleNamespace(**attrs))
+    monkeypatch.setattr("juara_station.sensors.time.sleep", lambda seconds: None)
+    suite = SensorSuite(SensorConfig(enabled=False))
+    suite.config = SensorConfig(enabled=True, scd41_enabled=True)
+    bme = suite._bme = GoodBme()
+    suite._retry_init_seconds = 0
+    assert suite.sample().co2_ppm is None
+    assert suite._scd4x is None
+    assert suite.sample().co2_ppm == 456.0
+    sample = suite.sample()
+    assert sample.lux is None
+    assert sample.co2_ppm == 456.0
+    assert suite._bme is bme
+    assert Scd.starts == 2

@@ -232,17 +232,18 @@ class SensorSuite:
             import adafruit_veml7700
 
             i2c = busio.I2C(board.SCL, board.SDA)
-            try:
-                self._bme = self._init_bme280(adafruit_bme280, i2c)
-            except Exception as exc:
-                self._remember_error(f"BME280 init failed: {exc}")
+            if self._bme is None:
                 try:
-                    import adafruit_bme680
+                    self._bme = self._init_bme280(adafruit_bme280, i2c)
+                except Exception as exc:
+                    self._remember_error(f"BME280 init failed: {exc}")
+                    try:
+                        import adafruit_bme680
 
-                    self._bme = adafruit_bme680.Adafruit_BME680_I2C(i2c, address=self.config.bme280_address)
-                    self._remember_error("BME680 fallback active")
-                except Exception as fallback_exc:
-                    self._remember_error(f"BME680 init failed: {fallback_exc}")
+                        self._bme = adafruit_bme680.Adafruit_BME680_I2C(i2c, address=self.config.bme280_address)
+                        self._remember_error("BME680 fallback active")
+                    except Exception as fallback_exc:
+                        self._remember_error(f"BME680 init failed: {fallback_exc}")
             if self._veml is None:
                 for attempt in range(3):
                     try:
@@ -251,15 +252,18 @@ class SensorSuite:
                     except Exception as exc:
                         self._remember_error(f"VEML7700 init failed: {exc}")
                         time.sleep(0.15)
-            if self.config.scd41_enabled:
+            # Constructing the SCD4X stops its measurement cycle. Never do this
+            # when only a different sensor needs recovery.
+            if self.config.scd41_enabled and self._scd4x is None:
                 try:
                     import adafruit_scd4x
 
                     try:
-                        self._scd4x = adafruit_scd4x.SCD4X(i2c, address=self.config.scd41_address)
+                        scd = adafruit_scd4x.SCD4X(i2c, address=self.config.scd41_address)
                     except TypeError:
-                        self._scd4x = adafruit_scd4x.SCD4X(i2c)
-                    self._scd4x.start_periodic_measurement()
+                        scd = adafruit_scd4x.SCD4X(i2c)
+                    scd.start_periodic_measurement()
+                    self._scd4x = scd
                 except Exception as exc:
                     self._remember_error(f"SCD41 init failed: {exc}")
         except Exception as exc:

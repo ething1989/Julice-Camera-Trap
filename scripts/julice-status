@@ -16,9 +16,9 @@ case "${1:-}" in
         python3 - <<'PY'
 import sqlite3
 db = sqlite3.connect("file:state/station.sqlite3?mode=ro", uri=True, timeout=5)
-print("Recent samples: local time, C, humidity %, mmHg, lux")
+print("Recent samples: local time, C, humidity %, mmHg, lux, CO2 ppm")
 for row in db.execute("""select datetime(sampled_at_utc,'localtime'),round(temperature_c,2),
-                         round(humidity_pct,2),round(pressure_mmhg,2),lux
+                         round(humidity_pct,2),round(pressure_mmhg,2),lux,co2_ppm
                          from sensor_samples order by sampled_at_utc desc limit 4"""):
     print(*row)
 print("Recent audio: local start, recorder, AI, seconds, ACI, bird calls, top sound")

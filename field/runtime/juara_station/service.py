@@ -343,7 +343,7 @@ class StationService:
 
         audio_result = None
         audio_paused_reason = self._audio_paused_reason(local_start)
-        if stream and not audio_paused_reason and self._stream_next is None:
+        if stream and not audio_paused_reason and (self._stream_next is None or reading.source == "audio_ntp"):
             remaining = (period_end-reading.timestamp).total_seconds()
             duration = max(3,min(duration,3*round(remaining/3)))
             if remaining < 3:
@@ -370,6 +370,11 @@ class StationService:
             LOGGER.info("Skipping bird recording for %s: %s", local_start.isoformat(), audio_paused_reason)
         else:
             audio_path = self._audio_path(period_start)
+            if stream and self._stream_next is None and not audio_path.exists() and self.store.audio_event_for_path(audio_path) is not None:
+                # A restored software clock can point at a row already scored and exported.
+                LOGGER.warning("Preserving completed recording at %s", period_start)
+                time.sleep(min(20, max(1, (period_end-reading.timestamp).total_seconds())))
+                return self.paths.logs_dir / self.config.storage.csv_filename
             if stream and self._stream_next is None and audio_path.exists():
                 # Preserve the pre-cut fragment separately. A time discontinuity
                 # must not be presented as uninterrupted PCM to the classifier.
@@ -451,6 +456,16 @@ class StationService:
         # Once ALSA is open, exactly 14,400,000 mono samples advance a bin.
         # An intermittent RTC must never move an open stream to a different file.
         if self._stream_next is not None:
+            if Path("/run/systemd/timesync/synchronized").exists():
+                from .recovery import align_stream
+                def occupied(slot):
+                    path = self._audio_path(slot)
+                    return path.exists() or self.store.audio_event_for_path(path) is not None
+                corrected = align_stream(self.audio, self._stream_next, utc_now(),
+                                         self.config.schedule.interval_seconds, occupied)
+                if corrected is not None:
+                    LOGGER.info("Aligned next recording to synchronized clock: %s -> %s", self._stream_next, corrected)
+                    return TimeReading(corrected, "audio_ntp", "Clock aligned at file boundary")
             return TimeReading(self._stream_next, "audio_clock")
         try:
             reading = self.timekeeper.now(fallback_step=timedelta(0))

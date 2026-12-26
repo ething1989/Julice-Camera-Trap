@@ -111,7 +111,17 @@ def switch(target):
     syncdir(LINK.parent)
 
 def pid(name):
-    return int(sp.check_output(["systemctl","show",name,"-p","MainPID","--value"],timeout=5))
+    # D-Bus can stall while a fresh worker faults model weights into memory.
+    procs=Path("/sys/fs/cgroup/system.slice",name+".service","cgroup.procs")
+    wanted=b"juara_station.cli" if name==STATION else b"/opt/julice-current/pi4_bn3_field.py"
+    for proc in procs.read_text().split():
+        try:
+            cmd=Path("/proc",proc,"cmdline").read_bytes().split(b"\0")
+            if wanted in cmd:
+                return int(proc)
+        except FileNotFoundError:
+            continue
+    return 0
 
 def health():
     try:

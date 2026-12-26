@@ -76,9 +76,9 @@ def main():
     with open("/run/julice-radio.lock") as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            network=subprocess.check_output(["nmcli","-g","GENERAL.CONNECTION","dev","show","wlan0"],timeout=5,text=True).strip()
-            if network not in ("JULICE","NetworkPi"):
-                raise ValueError("No uplink profile")
+            routes=Path("/proc/net/route").read_text().splitlines()[1:]
+            if not any(line.split()[:2]==["wlan0","00000000"] for line in routes):
+                raise ValueError("No Wi-Fi default route")
             for stale in base.glob(".julice-drive-*"):
                 if stale.is_dir() and not stale.is_symlink() and stale.stat().st_uid==os.getuid():
                     for file in stale.iterdir():

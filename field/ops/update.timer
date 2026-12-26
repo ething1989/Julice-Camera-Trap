@@ -1,7 +1,7 @@
 [Unit]
 Description=Check Julice Git release every ten minutes, independent of station
 [Timer]
-OnActiveSec=120s
+OnBootSec=360s
 OnUnitActiveSec=10min
 AccuracySec=1s
 [Install]

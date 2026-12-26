@@ -1,7 +1,7 @@
 [Unit]
 Description=Check and verify Julice CSV uploads every ten minutes, independent of station
 [Timer]
-OnActiveSec=45s
+OnBootSec=240s
 OnUnitActiveSec=10min
 AccuracySec=1s
 [Install]

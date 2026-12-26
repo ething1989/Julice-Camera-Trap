@@ -1,6 +1,5 @@
 """Fast-forward a verified Julice field release, never an in-place git pull."""
 import fcntl
-import hashlib
 import io
 import json
 import os

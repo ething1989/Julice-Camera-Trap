@@ -238,7 +238,7 @@ def run():
         signal.alarm(120)
         probe(model, infer, STATE)
         signal.alarm(0)
-    report("ready",model="3.0.1",health=health(),birds=len(model[3]),other=len(model[4]))
+    report("ready",release=HERE.name,model="3.0.1",health=health(),birds=len(model[3]),other=len(model[4]))
     worker.run_ai_worker_forever(sleep_seconds=5)
 
 

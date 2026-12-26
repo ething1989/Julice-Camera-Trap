@@ -1,0 +1,8 @@
+[Unit]
+Description=Check Julice five-minute recordings and backups
+[Timer]
+OnBootSec=150s
+OnUnitActiveSec=5min
+AccuracySec=2s
+[Install]
+WantedBy=timers.target

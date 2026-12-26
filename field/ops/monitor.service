@@ -1,0 +1,9 @@
+[Unit]
+Description=Verify Julice logger, sensor and analysis progress
+After=local-fs.target
+[Service]
+Type=oneshot
+User=juara2026pi5
+ExecStart=/usr/bin/python3 -I -B /usr/local/bin/julice-monitor.py
+Nice=12
+TimeoutStartSec=25s

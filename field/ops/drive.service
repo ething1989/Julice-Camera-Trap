@@ -1,0 +1,13 @@
+[Unit]
+Description=Julice verified Drive upload, retry on next cycle
+After=systemd-tmpfiles-setup.service
+[Service]
+Type=oneshot
+User=juara2026pi5
+Group=juara2026pi5
+EnvironmentFile=/etc/default/juara-gdrive-sync
+ExecStart=/usr/bin/python3 -B /opt/julice-field-1225/drive.py
+TimeoutStartSec=90s
+TimeoutStopSec=5s
+Nice=16
+IOSchedulingClass=idle

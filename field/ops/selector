@@ -1,0 +1,42 @@
+#!/bin/bash
+set -eu
+export LC_ALL=C
+ap=JuaraPi5-Field
+active() { nmcli -g GENERAL.CONNECTION device show wlan0; }
+joined() { [[ $(active) == "$1" && $(nmcli -g GENERAL.STATE device show wlan0) == 100* ]]; }
+visiting() { [[ -n $(iw dev wlan0 station dump 2>/dev/null) ]]; }
+setup() {
+    if [[ ! -e /run/juara-setup ]]; then
+        touch /run/juara-setup
+    fi
+    echo "Setup: NetworkPi"
+}
+home() {
+    rm -f /run/juara-setup
+    if ! joined JULICE; then
+        nmcli -w 32 connection up id JULICE ifname wlan0 || echo 'JULICE unavailable; recording locally'
+    fi
+    echo "Run: $(active)"
+}
+if joined NetworkPi; then setup; exit 0; fi
+if joined "$ap" && visiting; then echo 'Pi5 field client connected'; exit 0; fi
+nmcli radio wifi on
+if [[ $(active) == "$ap" ]]; then nmcli -w 8 connection down id "$ap" || true; fi
+nmcli -w 12 device wifi rescan ifname wlan0 || true
+sleep 5
+# Never interrupt a Drive upload or another AP test.
+exec 8</run/julice-radio.lock
+if ! flock -n 8; then echo 'Drive transfer in progress, radio left connected'; exit 0; fi
+if joined NetworkPi; then setup; exit 0; fi
+if nmcli -t -f SSID device wifi list ifname wlan0 --rescan no | grep -Fxq NetworkPi; then
+    if nmcli -w 32 connection up id NetworkPi ifname wlan0; then setup; exit 0; fi
+fi
+rm -f /run/juara-setup
+# One radio: offer field access briefly, then go back to the house.
+if nmcli -w 22 connection up id "$ap" ifname wlan0; then
+    echo 'NetworkPi absent: JuaraPi5-Field at 10.77.5.1 for 90 seconds'
+    sleep 90
+    if joined "$ap" && visiting; then echo 'Keeping field access open while in use'; exit 0; fi
+    if joined "$ap"; then nmcli -w 8 connection down id "$ap" || true; fi
+fi
+if joined NetworkPi; then setup; else home; fi

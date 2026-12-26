@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# A large time synchronization step can cross a missed calendar timer.
+if [[ ${1:-} != --check ]]; then
+    if [[ $(date +%H) != 03 ]] || (( 10#$(date +%M) > 4 )) || (( $(cut -d. -f1 /proc/uptime) < 3600 )); then
+        echo 'Skipped late or startup reboot'
+        exit 0
+    fi
+fi
+exec 7</run/julice-radio.lock
+flock -w 200 7 || { echo 'Upload busy: skip reboot'; exit 0; }
+exec 8>/run/juara-station-update.lock
+flock -w 60 8
+exec 9>/run/juara-usb-export.lock
+flock -w 500 9
+if mountpoint -q /mnt/juara_usb; then
+    sync -f /mnt/juara_usb
+    umount /mnt/juara_usb
+fi
+sync
+if [[ ${1:-} == --check ]]; then
+    echo 'No USB or update in progress'
+    exit 0
+fi
+# Preserve pending audio. The new recorder recovers short files on boot.
+systemctl reboot --no-block

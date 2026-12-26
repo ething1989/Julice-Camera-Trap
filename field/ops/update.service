@@ -1,0 +1,10 @@
+[Unit]
+Description=Julice staged fast-forward update
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B -u /usr/local/sbin/julice-update.py
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=330s
+TimeoutStopSec=10s

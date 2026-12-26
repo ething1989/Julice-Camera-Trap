@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -f /etc/default/juara-networkpi-maintenance ]]; then
+    . /etc/default/juara-networkpi-maintenance
+fi
+mnt=${JUARA_USB_MOUNT:-/mnt/juara_usb}
+src=${JUARA_LOCAL_ROOT:-/var/lib/juara-station/local}
+uuid=$(awk -v m="$mnt" '$2 == m && $1 ~ /^UUID=/ {print substr($1,6)}' /etc/fstab)
+[[ -n $uuid && $mnt == /mnt/* && $src != "$mnt"* ]] || exit 1
+exec 9>/run/juara-usb-export.lock
+flock -n 9 || exit 1
+[[ ! -e /run/juara-usb-hold ]] || exit 0
+shopt -s nullglob
+files=("$src"/Julice-????-??-??.csv "$src"/Julice-FIELD5-????-??-??.csv "$src"/Julice-FIELD5-global-????-??-??.csv)
+if (( ! ${#files[@]} )); then
+    files=("$src"/Julice\ Camera\ Trap*.csv)
+fi
+(( ${#files[@]} )) || { echo "No SD CSV yet"; exit 1; }
+mkdir -p "$mnt"
+mounted=0
+cleanup() {
+    if (( mounted )); then
+        sync -f "$mnt" || true
+        umount "$mnt" || { echo "USB still mounted" >&2; exit 1; }
+        mounted=0
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' TERM INT
+attach() {
+    for attempt in 1 2 3; do
+        if mountpoint -q "$mnt" || timeout 15 mount "$@" "$mnt"; then
+            [[ $(findmnt -rn -M "$mnt" -o UUID) == "$uuid" ]] || return 1
+            mounted=1
+            return 0
+        fi
+        sleep 3
+    done
+    return 1
+}
+attach
+# Never replace a longer archive with an incomplete or empty export.
+for file in "${files[@]}"; do
+    dest="$mnt/${file##*/}"
+    [[ -s $file && ! -L $dest ]] || exit 1
+    if [[ -f $dest ]] && (( $(stat -c %s "$dest") > $(stat -c %s "$file") )); then
+        echo "Refusing to shorten $dest" >&2
+        exit 1
+    fi
+done
+rsync -tc --omit-dir-times --no-perms -- "${files[@]}" "$mnt/"
+sync -f "$mnt"
+cleanup
+attach -o ro
+for file in "${files[@]}"; do
+    cmp "$file" "$mnt/${file##*/}"
+done
+read -r available capacity < <(df -B1 --output=avail,size "$mnt" | tail -1)
+cleanup
+runuser -u juara2026pi5 -- /usr/bin/python3 -B /opt/julice-field-1225/juara_station/field_health.py --usb "$available" "$capacity"
+echo "Verified ${#files[@]} CSV(s) after remount; $uuid unmounted"

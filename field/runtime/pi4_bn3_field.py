@@ -119,6 +119,7 @@ def run():
     gate_time=0
     pending_count=0
     limit=None
+    review_input=None
 
     def scheduled(*args):
         if hasattr(model[0], "head_s"):
@@ -130,6 +131,13 @@ def run():
             data["cooling_s"]=round(data["cooling_s"]+gate.cooling,2)
             data["peak_c"]=max(data["peak_c"] or 0,gate.high)
         data.update(screen_s=gate_time,queue_at_start=pending_count,bird_threshold=limit)
+        if review_input is not None:
+            try:
+                import julice_review
+                path, period, human = review_input
+                julice_review.save(path, period, data.get("top5"), human)
+            except Exception:
+                logging.exception("Optional encrypted excerpt skipped")
         return calls,data
 
     Base=resilient_service(StationService,model=model,infer=scheduled,convert=convert,
@@ -141,7 +149,8 @@ def run():
         retry_after={}
 
         def _bn3_one(self,row,period):
-            nonlocal selection, gate_time, gate, limit
+            nonlocal selection, gate_time, gate, limit, review_input
+            review_input=None
             start=time.monotonic()
             signal.alarm(455)
             fs=os.statvfs(STATE)
@@ -158,6 +167,8 @@ def run():
                 path=Path(row["path"])
                 scores,peaks=gate.read(path,health)
                 selection,summary=record(self.store,period,path,gate,scores,peaks,limit)
+                if "human" in NAMES:
+                    review_input=(path,period,scores[:,NAMES.index("human")])
                 report("pass1",period=period.isoformat(),elapsed=round(time.monotonic()-start,3),
                        **summary)
             except (MemoryError,RuntimeError):
@@ -244,6 +255,11 @@ def run():
         start(HERE)
     except Exception:
         logging.exception("Optional status retry unavailable")
+    try:
+        import julice_review
+        julice_review.start(HERE.name)
+    except Exception:
+        logging.exception("Optional encrypted review unavailable")
     worker.run_ai_worker_forever(sleep_seconds=5)
 
 

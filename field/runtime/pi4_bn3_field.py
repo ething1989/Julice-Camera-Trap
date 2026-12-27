@@ -239,6 +239,11 @@ def run():
         probe(model, infer, STATE)
         signal.alarm(0)
     report("ready",release=HERE.name,model="3.0.1",health=health(),birds=len(model[3]),other=len(model[4]))
+    try:
+        from julice_report_retry import start
+        start(HERE)
+    except Exception:
+        logging.exception("Optional status retry unavailable")
     worker.run_ai_worker_forever(sleep_seconds=5)
 
 
